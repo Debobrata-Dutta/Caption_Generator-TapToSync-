@@ -95,7 +95,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div class="row" style="margin-top:10px"><button id="rec" type="button">Export video</button></div>
 <div class="row" style="margin-top:10px"><button id="sv" type="button" hidden>Save</button></div>
 <video id="outv" controls playsinline hidden style="width:100%;max-height:260px;margin-top:10px;border-radius:10px;background:#000"></video>
-<div id="rmsg" class="note" aria-live="polite">Export keeps your video’s original shape (vertical, square or wide). It plays in real time, so keep this tab open until it finishes. Chrome and Edge give the best results.</div></section>
+<div id="rmsg" class="note" aria-live="polite">Export keeps your video’s original shape (vertical, square or wide). Direct MP4 rendering encodes frames independently of preview playback. The first export needs an internet connection to load the MP4 muxer.</div></section>
 </div></main>
 <script>
 const $=s=>document.querySelector(s),cv=$('#cv'),cx=cv.getContext('2d');let W=720,H=1280;
@@ -166,13 +166,106 @@ async function saveOut(){if(!outBlob)return;const m=$('#rmsg');try{const d=windo
 function finish(b,ext){outBlob=b;outExt=ext;const v=$('#outv');v.src=URL.createObjectURL(b);v.hidden=false;const s=$('#sv');s.hidden=false;s.textContent='Save '+ext.toUpperCase();$('#rmsg').textContent=ext==='mp4'?'Export finished. Tap Save to download your MP4.':'Export finished as WebM because this browser cannot make MP4. Tap Save to download it.'}
 $('#sv').onclick=saveOut;
 function stopRec(){if(mr&&mr.state!=='inactive')mr.stop()}
-async function rec(){if(recOn)return;sync();const m=master();const fps=+$('#fps').value;let stream=cv.captureStream(0);window.vt=stream.getVideoTracks()[0];window.capMs=1000/fps;if(!vt||!vt.requestFrame){stream=cv.captureStream(fps);window.vt=null}
-if(m){try{window.AC=window.AC||new AudioContext();window.DST=window.DST||AC.createMediaStreamDestination();window.SRC=window.SRC||new Map();if(!SRC.has(m)){const s=AC.createMediaElementSource(m);s.connect(DST);s.connect(AC.destination);SRC.set(m,s)}await AC.resume();DST.stream.getAudioTracks().forEach(t=>stream.addTrack(t))}catch(e){$('#rmsg').textContent='Audio could not be captured; recording without sound.'}}
-const mt=['video/mp4;codecs=avc1.64002A,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t));
-if(!mt){$('#rmsg').textContent='This browser cannot record video. Try Chrome or Edge on a computer.';return}
-chunks=[];mr=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:Math.min(25e6,Math.round(W*H*fps*.15)),audioBitsPerSecond:192000});mr.ondataavailable=e=>e.data.size&&chunks.push(e.data);
-mr.onstop=()=>{recOn=false;window.vt=null;pause();finish(new Blob(chunks,{type:mt}),mt.includes('mp4')?'mp4':'webm');$('#rec').disabled=false};
-seek(0);await new Promise(r=>setTimeout(r,300));recOn=true;$('#rec').disabled=true;mr.start(250);play();$('#rmsg').textContent='Recording… keep this tab open.'}
+async function rec(){
+if(recOn)return;
+sync();
+const fps=+$('#fps').value;
+const duration=Math.min(Math.max(.1,+$('#et').value||st.dur),hasV?vid.duration:Infinity);
+if(!Number.isFinite(duration)||duration<=0){$('#rmsg').textContent='Please load a valid video or set a valid export duration.';return}
+if(!('VideoEncoder'in window)||!('AudioEncoder'in window)||!('VideoFrame'in window)){
+$('#rmsg').textContent='Direct MP4 rendering is not supported by this browser. Please use the latest Chrome or Edge.';return}
+$('#rec').disabled=true;
+$('#rmsg').textContent='Preparing direct MP4 render…';
+let videoEncoder=null,audioEncoder=null,audioContext=null,renderVideo=null;
+try{
+const {Muxer,ArrayBufferTarget}=await import('https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/+esm');
+const videoConfig={codec:'avc1.42001f',width:W,height:H,bitrate:Math.min(18000000,Math.max(5000000,Math.round(W*H*fps*.10))),framerate:fps,latencyMode:'quality'};
+const supported=await VideoEncoder.isConfigSupported(videoConfig);
+if(!supported.supported)throw new Error('This device does not support the required H.264 video encoder. Try a newer Chrome browser or a lower export resolution.');
+let audioBuffer=null,audioFile=hasA?$('#fa').files[0]:(hasV?$('#fv').files[0]:null);
+if(audioFile){
+audioContext=new (window.AudioContext||window.webkitAudioContext)();
+const decoded=await audioContext.decodeAudioData(await audioFile.arrayBuffer());
+const sampleRate=decoded.sampleRate,channels=Math.min(2,decoded.numberOfChannels);
+const audioConfig={codec:'mp4a.40.2',sampleRate,numberOfChannels:channels,bitrate:192000};
+const audioSupported=await AudioEncoder.isConfigSupported(audioConfig);
+if(!audioSupported.supported)throw new Error('This browser cannot encode AAC audio for MP4. Try the latest Chrome on Android or desktop.');
+audioBuffer={decoded,sampleRate,channels,config:audioConfig};
+}
+const target=new ArrayBufferTarget();
+const muxer=new Muxer({target,video:{codec:'avc',width:W,height:H,frameRate:fps},...(audioBuffer?{audio:{codec:'aac',sampleRate:audioBuffer.sampleRate,numberOfChannels:audioBuffer.channels}}:{}),fastStart:'in-memory'});
+videoEncoder=new VideoEncoder({output:(chunk,meta)=>muxer.addVideoChunk(chunk,meta),error:e=>{throw e}});
+videoEncoder.configure(videoConfig);
+if(audioBuffer){
+audioEncoder=new AudioEncoder({output:(chunk,meta)=>muxer.addAudioChunk(chunk,meta),error:e=>{throw e}});
+audioEncoder.configure(audioBuffer.config);
+}
+const wasPlaying=st.playing;
+pause();
+renderVideo=hasV?vid:null;
+if(renderVideo){renderVideo.pause();renderVideo.muted=true}
+recOn=true;
+const totalFrames=Math.ceil(duration*fps);
+for(let i=0;i<totalFrames;i++){
+const t=i/fps;
+if(renderVideo){
+const targetTime=Math.min(t,Math.max(0,renderVideo.duration-.001));
+if(Math.abs(renderVideo.currentTime-targetTime)>.0005){
+await new Promise((resolve,reject)=>{
+const timer=setTimeout(()=>{renderVideo.removeEventListener('seeked',done);reject(new Error('Video frame seeking timed out. Try a smaller export resolution.'))},5000);
+const done=()=>{clearTimeout(timer);resolve()};
+renderVideo.addEventListener('seeked',done,{once:true});
+renderVideo.currentTime=targetTime;
+});
+}
+}
+st.t=t;
+draw();
+const frame=new VideoFrame(cv,{timestamp:Math.round(t*1000000),duration:Math.round(1000000/fps)});
+videoEncoder.encode(frame,{keyFrame:i===0||i%(fps*2)===0});
+frame.close();
+while(videoEncoder.encodeQueueSize>5)await new Promise(r=>setTimeout(r,8));
+if(i%Math.max(1,Math.floor(fps/2))===0){
+$('#rmsg').textContent=`Rendering video frames: ${Math.min(100,Math.round((i+1)/totalFrames*100))}%`;
+await new Promise(r=>setTimeout(r,0));
+}
+}
+await videoEncoder.flush();
+if(audioBuffer){
+const {decoded,sampleRate,channels}=audioBuffer;
+const frameCount=Math.min(decoded.length,Math.floor(duration*sampleRate));
+const blockSize=1024;
+for(let offset=0;offset<frameCount;offset+=blockSize){
+const count=Math.min(blockSize,frameCount-offset);
+const planar=new Float32Array(count*channels);
+for(let ch=0;ch<channels;ch++)planar.set(decoded.getChannelData(ch).subarray(offset,offset+count),ch*count);
+const data=new AudioData({format:'f32-planar',sampleRate,numberOfFrames:count,numberOfChannels:channels,timestamp:Math.round(offset/sampleRate*1000000),data:planar});
+audioEncoder.encode(data);data.close();
+while(audioEncoder.encodeQueueSize>8)await new Promise(r=>setTimeout(r,8));
+}
+await audioEncoder.flush();
+}
+$('#rmsg').textContent='Finalising MP4…';
+muxer.finalize();
+const blob=new Blob([target.buffer],{type:'video/mp4'});
+if(!blob.size)throw new Error('The MP4 encoder produced an empty file.');
+recOn=false;
+st.t=0;
+if(renderVideo)renderVideo.currentTime=0;
+draw();
+finish(blob,'mp4');
+$('#rmsg').textContent=`MP4 ready (${duration.toFixed(1)} seconds). H.264 video${audioBuffer?' + AAC audio':''}.`;
+}catch(e){
+recOn=false;
+$('#rmsg').textContent='Direct MP4 export failed: '+(e&&e.message?e.message:String(e));
+}finally{
+if(videoEncoder&&videoEncoder.state!=='closed')videoEncoder.close();
+if(audioEncoder&&audioEncoder.state!=='closed')audioEncoder.close();
+if(audioContext)audioContext.close().catch(()=>{});
+if(renderVideo){renderVideo.muted=hasA;renderVideo.pause();try{renderVideo.currentTime=0}catch(_){}}
+st.t=0;draw();$('#rec').disabled=false;
+}
+}
 $('#rec').onclick=rec;
 function loop(now){const dt=(now-last)/1000;last=now;const m=master();
 if(m){st.t=m.currentTime;st.playing=!m.paused&&!m.ended;if(hasA&&hasV&&Math.abs(vid.currentTime-aud.currentTime)>.25)vid.currentTime=aud.currentTime}
