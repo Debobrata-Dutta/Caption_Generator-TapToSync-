@@ -17,6 +17,8 @@ header{padding:20px 20px 4px;max-width:1180px;margin:auto}header p{margin:0;colo
 main{display:grid;grid-template-columns:minmax(280px,520px) 1fr;gap:20px;padding:16px 20px 40px;max-width:1180px;margin:auto}
 @media(max-width:820px){main{grid-template-columns:1fr}}
 .stage{position:sticky;top:12px;align-self:start}
+.stage.min canvas{max-height:13vh}
+@media(max-width:820px){.stage{top:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-bottom:1px solid var(--line)}canvas{max-height:22vh}.t{min-width:64px;font-size:12px}}
 canvas{max-width:100%;max-height:74vh;background:#000;border-radius:14px;display:block;margin:auto;cursor:move;touch-action:none}
 .bar{display:flex;gap:8px;align-items:center;margin-top:10px}
 .bar input[type=range]{flex:1}
@@ -48,7 +50,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <main>
 <div class="stage">
 <canvas id="cv" width="720" height="1280"></canvas>
-<div class="bar"><button id="pp" type="button">Play</button><input id="scr" type="range" min="0" max="16" step="0.01" value="0" aria-label="Timeline"><span class="t" id="tm">0.0 / 16.0</span></div>
+<div class="bar"><button id="pp" type="button">Play</button><input id="scr" type="range" min="0" max="16" step="0.01" value="0" aria-label="Timeline"><span class="t" id="tm">0.0 / 16.0</span><button class="alt" id="mn" type="button">Smaller</button></div>
 </div>
 <div>
 <section><h2>1. Your files</h2>
@@ -60,7 +62,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 <section><h2>2. Lyrics and timing</h2>
 <label for="ly">One lyric line per row</label>
-<textarea id="ly"></textarea>
+<textarea id="ly" placeholder="Paste your lyrics here, one line per caption, then press Apply lyrics"></textarea>
 <div class="row" style="margin-top:8px"><button id="ap" type="button">Apply lyrics</button><button class="alt" id="tapGo" type="button">Start tap-sync</button><button class="alt" id="tapBtn" type="button">Tap now</button></div>
 <div id="tapMsg" aria-live="polite"></div>
 <p class="note">Tap-sync plays from the start. Press Space (or “Tap now”) at the moment each line begins. You can fine-tune any start and end below, in seconds.</p>
@@ -126,7 +128,7 @@ $('#lrs').onclick=()=>{const l=lines[sel];if(l){delete l.sz;delete l.px;delete l
 $('#lall').onclick=()=>{const s=lines[sel];if(!s)return;lines.forEach(l=>{l.sz=s.sz;l.px=s.px;l.py=s.py})};
 $('#ap').onclick=parse;
 const D=[0,4,8,12];parse();lines.forEach((l,i)=>{l.s=D[i]??i*4;l.e=l.s+4});table();
-function tapMsg(){$('#tapMsg').textContent=tapI>=0&&tapI<lines.length?'Tap when this line starts: '+lines[tapI].text:tapI>=lines.length?'All lines timed.':''}
+function tapMsg(){$('#tapMsg').textContent=tapI>=0&&tapI<lines.length?'Tap when this line starts: '+lines[tapI].text:tapI>=lines.length?(lines.length?'All lines timed.':'Paste lyrics and press Apply first.'):''}
 function tap(){if(tapI<0||tapI>=lines.length)return;const t=+st.t.toFixed(2);lines[tapI].s=t;if(tapI>0)lines[tapI-1].e=t;lines[tapI].e=t+4;tapI++;if(tapI>=lines.length){lines[tapI-1].e=Math.min(st.dur,t+4)}tapMsg();table()}
 $('#tapGo').onclick=()=>{parse();tapI=0;seek(0);play();tapMsg()};$('#tapBtn').onclick=tap;
 document.addEventListener('keydown',e=>{if(e.code==='Space'&&!/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)){e.preventDefault();tap()}});
@@ -151,6 +153,7 @@ if(hasV&&vid.readyState>1&&vid.videoWidth){const s=Math.max(W/vid.videoWidth,H/v
 else{const g=cx.createLinearGradient(0,0,W,H);g.addColorStop(0,'#1c0b2e');g.addColorStop(1,pal[2]);cx.fillStyle=g;cx.fillRect(0,0,W,H)}
 if(o.sc){const g=cx.createLinearGradient(0,H*.4,0,H);g.addColorStop(0,'rgba(20,0,14,0)');g.addColorStop(1,'rgba(20,0,14,.6)');cx.fillStyle=g;cx.fillRect(0,0,W,H)}
 const l=lines.find(l=>st.t>=l.s&&st.t<l.e);if(l)drawLine(l,st.t)}
+$('#mn').onclick=()=>{const m=$('.stage').classList.toggle('min');$('#mn').textContent=m?'Larger':'Smaller'};
 let drag=null;
 cv.addEventListener('pointerdown',e=>{const l=lines.find(l=>st.t>=l.s&&st.t<l.e)||lines[sel];if(!l)return;pick(lines.indexOf(l));drag={x:e.clientX,y:e.clientY,px:l.px??.5,py:l.py??o.pos,l};cv.setPointerCapture(e.pointerId)});
 cv.addEventListener('pointermove',e=>{if(!drag)return;const r=cv.getBoundingClientRect();drag.l.px=cl(drag.px+(e.clientX-drag.x)/r.width,0,1);drag.l.py=cl(drag.py+(e.clientY-drag.y)/r.height,.03,.97);lsync()});
